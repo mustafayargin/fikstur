@@ -456,6 +456,11 @@
                 <input type="text" id="playerName" placeholder="Örn: Veli" />
               </div>
               <div class="field">
+                <label for="playerUsername">Giriş adı (isteğe bağlı)</label>
+                <input type="text" id="playerUsername" autocomplete="off" maxlength="60" placeholder="Boşsa kişi adı kullanılır" />
+                <small>Aynı isimli yeni kişi için farklı bir giriş adı yazın.</small>
+              </div>
+              <div class="field">
                 <label for="playerPassword">Geçici şifre (isteğe bağlı)</label>
                 <input
                   type="password"
@@ -479,6 +484,10 @@
           <div class="card">
             <div class="card-header">
               <h3>Kayıtlı Kişiler</h3>
+              <select id="playerStatusFilter" aria-label="Yönetilecek hesaplar" onchange="setPlayerManagementScope(this.value)">
+                <option value="active">Aktif kişiler</option>
+                <option value="passive">Pasif hesaplar</option>
+              </select>
             </div>
             <div id="playersList"></div>
           </div>
@@ -949,6 +958,7 @@
             <div class="header-actions stats-filter-actions">
               <select id="statsSeasonSelect"></select>
               <select id="statsWeekSelect" aria-label="İstatistik haftası"></select>
+
             </div>
           </div>
           <div id="statsExperience"></div>

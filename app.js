@@ -3037,6 +3037,7 @@ async function syncUsersFromSheet(options = {}) {
       String(user.rol || "user").toLowerCase() === "admin" ? "admin" : "user",
     panelAdmin: user.panelAdmin === true,
     aktif: user.aktif !== false,
+    deletionPending: user.deletionPending === true,
     seasonStates:
       user.seasonStates || user.seasonMemberships || user.activeSeasons || {},
     supportedTeam:
@@ -3236,11 +3237,14 @@ function getPredictionOutcomeClass(pred, match) {
   return "prediction-miss";
 }
 
+function isVisibleActivePlayer(player) {
+  return !!player && player.aktif !== false && getPlayerRole(player) !== "admin";
+}
 function getVisiblePlayersOrdered() {
   const activeSeasonId = getActiveSeasonId();
   const players = [...state.players].filter(
     (player) =>
-      getPlayerRole(player) !== "admin" &&
+      isVisibleActivePlayer(player) &&
       isPlayerActiveForSeason(player, activeSeasonId),
   );
   const currentPlayerId = getCurrentPlayerId();
@@ -3354,19 +3358,12 @@ function findPlayerForSessionUser(user = getAuthUser()) {
   let matched = playerList.find((item) => candidates.includes(String(item.id)));
   if (matched) return matched;
 
-  const normalizedNames = [
-    user.adSoyad,
-    user.name,
-    user.kullaniciAdi,
-    user.username,
-  ]
-    .filter(Boolean)
-    .map((value) => normalizeText(value));
-
-  matched = playerList.find((item) => {
-    const playerName = normalizeText(item.name);
-    return normalizedNames.includes(playerName);
-  });
+  // A known but removed ID must never fall back to a different namesake.
+  if (candidates.length) return null;
+  const loginName = user.kullaniciAdi || user.username;
+  if (!loginName) return null;
+  const byLogin = playerList.filter(item => normalizeLoginName(item.username || "") === normalizeLoginName(loginName));
+  matched = byLogin.length === 1 ? byLogin[0] : null;
 
   return matched || null;
 }
@@ -3545,24 +3542,11 @@ function resolvePlayerIdFromOnlineRow(row) {
     .map((value) => String(value));
 
   if (directPlayerCandidates.length) {
-    const matched = state.players.find((item) =>
-      directPlayerCandidates.includes(String(item.id)),
-    );
-    if (matched) return String(matched.id);
+    const matched = state.players.find(item => directPlayerCandidates.includes(String(item.id)));
+    return matched ? String(matched.id) : null;
   }
-
-  const playerName =
-    row.playerName ||
-    row.adSoyad ||
-    row.name ||
-    row.kullaniciAdi ||
-    row.username ||
-    "";
-  if (!playerName) return null;
-  const matched = state.players.find(
-    (item) => normalizeText(item.name) === normalizeText(playerName),
-  );
-  return matched ? matched.id : null;
+  // Remote records without a player identity are not assigned by display name.
+  return null;
 }
 
 function normalizeOnlinePredictionRows(payload) {
@@ -5855,7 +5839,7 @@ window.openDashboardPlayerWeekModal = function (matchId, playerId) {
     (item) => String(item.id) === String(playerId),
   );
 
-  if (!modal || !title || !meta || !body || !match || !player) return;
+  if (!modal || !title || !meta || !body || !match || !isVisibleActivePlayer(player)) return;
 
   title.textContent = `${player.name} profili`;
   meta.textContent = `${formatDate(match.date)} haftası tahmin özeti`;
@@ -7406,7 +7390,7 @@ function getGeneralStandings(seasonId = getActiveSeasonId()) {
   const matchIds = getMatchesBySeasonId(seasonId).map((m) => m.id);
 
   const rows = state.players
-    .filter((player) => getPlayerRole(player) !== "admin")
+    .filter(isVisibleActivePlayer)
     .map((player) => {
       const preds = state.predictions.filter(
         (p) => p.playerId === player.id && matchIds.includes(p.matchId),
@@ -7447,7 +7431,7 @@ function getWeeklyStandings(weekId) {
   const matchIds = new Set(resolvedMatches.map((match) => match.id));
 
   const rows = state.players
-    .filter((player) => getPlayerRole(player) !== "admin")
+    .filter(isVisibleActivePlayer)
     .map((player) => {
       const preds = state.predictions.filter(
         (p) => p.playerId === player.id && matchIds.has(p.matchId),
@@ -7474,7 +7458,7 @@ function getWeeklyStandings(weekId) {
 function countMissingPredictions(weekId) {
   let count = 0;
   getMatchesByWeekId(weekId).forEach((match) => {
-    state.players.forEach((player) => {
+    getVisiblePlayersOrdered().forEach((player) => {
       const pred = getPrediction(match.id, player.id);
       if (!pred || pred.homePred === "" || pred.awayPred === "") count += 1;
     });
@@ -7487,7 +7471,7 @@ function getSeasonInsights(seasonId = getActiveSeasonId()) {
   const matches = getMatchesBySeasonId(seasonId);
   const playedMatches = matches.filter((m) => m.played);
   const allPreds = state.predictions.filter((p) =>
-    matches.some((m) => m.id === p.matchId),
+    matches.some((m) => m.id === p.matchId) && isVisibleActivePlayer(getPlayerById(p.playerId)),
   );
   const bestExact = standings[0]
     ? [...standings].sort((a, b) => b.exact - a.exact || b.total - a.total)[0]
@@ -7953,7 +7937,7 @@ function buildFirebaseAdminSummary() {
 
   return {
     source: getOnlineSourceLabel(),
-    playerCount: state.players.length,
+    playerCount: state.players.filter(isVisibleActivePlayer).length,
     seasonCount: state.seasons.length,
     weekCount: activeSeasonId ? getWeeksBySeasonId(activeSeasonId).length : 0,
     matchCount: state.matches.length,
@@ -8283,16 +8267,34 @@ function createPlayerCardAvatar(player, extraClass = "player-card-avatar") {
     </span>
   `;
 }
+let playerManagementScope = "active";
+function getPlayerManagementRows() {
+  const passiveView = getCurrentRole() === "admin" && playerManagementScope === "passive";
+  return state.players.filter(player => getPlayerRole(player) !== "admin" &&
+    (passiveView ? player.aktif === false : player.aktif !== false));
+}
+window.setPlayerManagementScope = function(value) {
+  playerManagementScope = getCurrentRole() === "admin" && value === "passive" ? "passive" : "active";
+  closePlayerDetailModal();
+  renderPlayers();
+};
 function renderPlayers() {
   const container = document.getElementById("playersList");
-  if (!state.players.length) {
-    container.innerHTML = createEmptyState("Henüz kişi eklenmedi.");
+  if (!container) return;
+  const visiblePlayers = getPlayerManagementRows();
+  const filter = document.getElementById("playerStatusFilter");
+  if (filter) {
+    filter.hidden = getCurrentRole() !== "admin";
+    filter.value = getCurrentRole() === "admin" ? playerManagementScope : "active";
+  }
+  if (!visiblePlayers.length) {
+    container.innerHTML = createEmptyState(playerManagementScope === "passive" && getCurrentRole() === "admin" ? "Pasif hesap bulunmuyor." : "Aktif kişi bulunmuyor.");
     return;
   }
 
   container.innerHTML = `
     <div class="players-premium-grid players-summary-grid">
-      ${state.players
+      ${visiblePlayers
         .map((player) => {
           if (getPlayerRole(player) === "admin") return "";
           const isAdminUser = getPlayerRole(player) === "admin";
@@ -8529,7 +8531,7 @@ function buildPlayerDetailModalContent(player) {
           <button class="small secondary" onclick="changePlayerPassword('${player.id}', this)">Geçici Şifre Ver</button>
 
           ${isAdminUser ? "" : `<button class="small secondary" onclick="forceLogoutUserSession('${player.id}', this)">Sistemden At</button>`}
-          ${isAdminUser ? "" : player.aktif === false ? `<button class="small secondary" onclick="activatePlayer('${player.id}', this)">Aktifleştir</button>` : `<button class="small danger" onclick="removePlayer('${player.id}', this)">Pasifleştir</button>`}
+          ${isAdminUser ? "" : player.aktif === false ? `${player.deletionPending ? '<span class="player-deletion-note">Silme tamamlanmayı bekliyor</span>' : `<button class="small secondary" onclick="activatePlayer('${player.id}', this)">Aktifleştir</button>`}<button class="small danger" onclick="permanentlyDeletePlayer('${player.id}', this)">${player.deletionPending ? "Silmeyi tamamla" : "Kalıcı Sil"}</button>` : `<button class="small danger" onclick="removePlayer('${player.id}', this)">Pasifleştir</button>`}
         `
             : isOwnUserProfile
               ? `
@@ -8548,7 +8550,7 @@ window.openPlayerDetailModal = function (playerId) {
   const modal = document.getElementById("playerDetailModal");
   const body = document.getElementById("playerDetailModalBody");
   const player = getPlayerById(playerId);
-  if (!modal || !body || !player) return;
+  if (!modal || !body || !player || (player.aktif === false && getCurrentRole() !== "admin")) return;
 
   window.__activePlayerDetailId = playerId;
   body.innerHTML = buildPlayerDetailModalContent(player);
@@ -8572,7 +8574,7 @@ window.refreshPlayerDetailModal = function () {
   if (modal.classList.contains("hidden")) return;
 
   const player = getPlayerById(activePlayerId);
-  if (!player) {
+  if (!player || (player.aktif === false && getCurrentRole() !== "admin")) {
     closePlayerDetailModal();
     return;
   }
@@ -8872,6 +8874,43 @@ window.activatePlayer = async function (id, buttonOrEvent) {
   }
 };
 
+const permanentPlayerDeletes = new Set();
+window.permanentlyDeletePlayer = async function(id, buttonOrEvent) {
+  if (getCurrentRole() !== "admin" || permanentPlayerDeletes.has(String(id))) return;
+  const player = getPlayerById(id);
+  if (!player || getPlayerRole(player) === "admin" || player.aktif !== false) return;
+  if (!useOnlineMode) return showAlert("Kalıcı silme için sunucu bağlantısı gerekiyor.");
+  const button = getActionButtonFromArg(buttonOrEvent);
+  permanentPlayerDeletes.add(String(id));
+  try {
+    const summary = await window.SkorxAuth.request("getUserDeletionSummary", {id});
+    const approved = await showConfirm(`${summary.name} (@${summary.username}) hesabı ve ${summary.predictionCount} tahmini TÜM SEZONLARDAN kalıcı silinecek. Sıralamalar yeniden hesaplanacak. İşlem geçmişi korunur. Bu işlem geri alınamaz.`, {title:"Kişiyi kalıcı sil", type:"danger", confirmText:"Devam et"});
+    if (!approved) return;
+    const confirmation = await showPrompt(`Onaylamak için giriş adını yazın: ${summary.username}`, "", {title:"Kalıcı silme onayı", placeholder:summary.username});
+    if (!confirmation || normalizeLoginName(confirmation) !== normalizeLoginName(summary.username)) {
+      if (confirmation) await showAlert("Giriş adı eşleşmedi; silme yapılmadı.");
+      return;
+    }
+    setAsyncButtonState(button, "loading", {loading:"Siliniyor..."});
+    const result = await window.SkorxAuth.request("permanentDeleteUser", {id, confirmUsername:confirmation});
+    if (!result?.success) throw new Error("Silme tamamlanamadı.");
+    state.players = state.players.filter(item => String(item.id) !== String(id));
+    state.predictions = state.predictions.filter(item => String(item.playerId) !== String(id));
+    for (const match of state.matches) {
+      const key = getPredictionUiKey(match.id,id);
+      delete predictionInputDrafts[key]; delete predictionUiState[key];
+    }
+    persistPendingPredictionQueue(getPendingPredictionQueue().filter(item => String(item.playerId || item.kullaniciId || "") !== String(id)));
+    invalidatePredictionIndexCache(); recalculateAllPoints(); saveState(true);
+    closePlayerDetailModal();renderAll();
+    await showAlert("Kişi ve tahminleri kalıcı silindi. Aynı isimle yeni hesap bağımsız başlayabilir.");
+  } catch (error) {
+    setAsyncButtonState(button, "error", {error:"Tekrar dene"});
+    try { await syncUsersFromSheet({silent:true}); refreshPlayerDetailModal(); } catch {}
+    await showAlert(error.message || "Silme tamamlanamadı. Hesabı pasif tutup yeniden deneyin.");
+  } finally { permanentPlayerDeletes.delete(String(id)); }
+};
+
 window.removePlayer = async function (id, buttonOrEvent) {
   if (isReadOnlyMode())
     return showAlert("Kullanıcı görünümünde kişi silinemez.", {
@@ -8926,10 +8965,7 @@ window.removePlayer = async function (id, buttonOrEvent) {
     }
   }
 
-  state.players = state.players.filter((p) => String(p.id) !== String(id));
-  state.predictions = state.predictions.filter(
-    (p) => String(p.playerId) !== String(id),
-  );
+  player.aktif = false;
   saveState();
   renderAll();
   refreshPlayerDetailModal();
@@ -13809,7 +13845,7 @@ function getStandingsSummaryData(general, weekly) {
       match &&
       pred.homePred !== "" &&
       pred.awayPred !== "" &&
-      getPlayerRole(getPlayerById(pred.playerId) || {}) !== "admin"
+      isVisibleActivePlayer(getPlayerById(pred.playerId))
     );
   }).length;
   const leaderGap =
@@ -14004,7 +14040,7 @@ function getPlayerSeasonStats(seasonId = getActiveSeasonId()) {
     (week) => String(week.seasonId) === String(seasonId),
   );
   const players = state.players.filter(
-    (player) => getPlayerRole(player) !== "admin",
+    isVisibleActivePlayer,
   );
 
   return players
@@ -14214,6 +14250,9 @@ let statsDetailMode = "week";
 let statsSelectedWeekId = null;
 let statsDetailSelectedWeekId = null;
 let statsOverviewMode = "week";
+function isStatsPlayerListed(player) {
+  return isVisibleActivePlayer(player) && isPlayerActiveForSeason(player, getActiveSeasonId());
+}
 
 function getStatsDisplayWeekId() {
   const seasonId = getActiveSeasonId();
@@ -14230,44 +14269,62 @@ function getStatsDisplayWeekId() {
 
   statsSelectedWeekId = null;
   const requestedWeekId = select?.value || state.settings.activeWeekId;
-  if (requestedWeekId && getResolvedWeekMatches(requestedWeekId).length) {
+  if (requestedWeekId && getStatsCompletedMatches(getMatchesByWeekId(requestedWeekId)).length) {
     return requestedWeekId;
   }
 
   const completedWeeks = getWeeksBySeasonId(seasonId)
-    .filter((week) => getResolvedWeekMatches(week.id).length > 0)
+    .filter((week) => getStatsCompletedMatches(getMatchesByWeekId(week.id)).length > 0)
     .sort((a, b) => Number(b.number || 0) - Number(a.number || 0));
   return completedWeeks[0]?.id || requestedWeekId || null;
 }
 
-function getStatsPlayerRows(weekId) {
-  const resolvedMatches = getResolvedWeekMatches(weekId);
-  const matchIds = new Set(resolvedMatches.map((match) => String(match.id)));
-  const seasonStats = new Map(
-    getPlayerSeasonStats(getActiveSeasonId()).map((row) => [String(row.id), row]),
+// Statistics count completed fixtures, never future/live predictions or empty records.
+function hasStatsPrediction(pred) {
+  return !!pred && [pred.homePred, pred.awayPred].every(value =>
+    value !== null && value !== undefined && String(value).trim() !== "" &&
+    Number.isInteger(Number(value)) && Number(value) >= 0 && Number(value) <= 99
   );
-
-  return getWeeklyStandings(weekId).map((row, index) => {
-    const playerPredictions = state.predictions.filter(
-      (pred) =>
-        String(pred.playerId) === String(row.id) &&
-        matchIds.has(String(pred.matchId)) &&
-        pred.homePred !== "" &&
-        pred.awayPred !== "",
-    );
+}
+function getStatsCompletedMatches(matches) {
+  return matches.filter(match => getMatchDisplayScore(match)?.final === true);
+}
+function getStatsOutcomeSummary(matches, playerId) {
+  const rows = getStatsCompletedMatches(matches).map(match => {
+    const pred = getPrediction(match.id, playerId);
+    const entered = hasStatsPrediction(pred);
+    const points = entered ? calcPoints(pred.homePred, pred.awayPred, match.homeScore, match.awayScore) : null;
+    return {match, pred, entered, points};
+  });
+  const predictionCount = rows.filter(row => row.entered).length;
+  return {
+    rows, predictionCount,
+    total: rows.reduce((sum, row) => sum + (row.points ?? 0), 0),
+    exact: rows.filter(row => row.points === 3).length,
+    resultOnly: rows.filter(row => row.points === 1).length,
+    wrong: rows.filter(row => row.entered && row.points === 0).length,
+    missed: rows.length - predictionCount,
+  };
+}
+function getStatsPlayerRows(weekId) {
+  const matches = getMatchesByWeekId(weekId);
+  const seasonStats = new Map(getPlayerSeasonStats(getActiveSeasonId()).map(row => [String(row.id), row]));
+  if (!getStatsCompletedMatches(matches).length) return [];
+  const rows = state.players.filter(player => getPlayerRole(player) !== "admin" && isStatsPlayerListed(player)).map(player => {
+    const {rows: detailRows, ...summary} = getStatsOutcomeSummary(matches, player.id);
     return {
-      ...row,
-      rank: Number(row.rank || index + 1),
-      wrong: playerPredictions.filter((pred) => Number(pred.points || 0) === 0).length,
-      weekWins: seasonStats.get(String(row.id))?.weekWins || 0,
-      seasonTotal: seasonStats.get(String(row.id))?.total || 0,
+      id: player.id, name: player.name, ...summary,
+      weekWins: seasonStats.get(String(player.id))?.weekWins || 0,
+      seasonTotal: seasonStats.get(String(player.id))?.total || 0,
     };
   });
+  return applySharedPredictionRanks(rows);
 }
 
 function renderWeeklyStatsExperience() {
   const target = document.getElementById("statsExperience");
   if (!target) return;
+  if (statsDetailPlayerId && !isStatsPlayerListed(getPlayerById(statsDetailPlayerId))) { statsDetailPlayerId = null; closeStatsPlayerDetail(); }
 
   const weekId = getStatsDisplayWeekId();
   const weekSelect = document.getElementById("statsWeekSelect");
@@ -14276,25 +14333,16 @@ function renderWeeklyStatsExperience() {
   const isSeasonMode = statsOverviewMode === "season";
   const seasonId = getActiveSeasonId();
   const resolvedMatches = isSeasonMode
-    ? getMatchesBySeasonId(seasonId).filter(isMatchResolvedForScoring)
+    ? getStatsCompletedMatches(getMatchesBySeasonId(seasonId))
     : weekId
-      ? getResolvedWeekMatches(weekId)
+      ? getStatsCompletedMatches(getMatchesByWeekId(weekId))
       : [];
   const rows = isSeasonMode
-    ? getPlayerSeasonStats(seasonId).map((row, index) => ({
-        ...row,
-        rank: Number(row.rank || index + 1),
-        wrong: Math.max(
-          0,
-          Number(row.predictionCount || 0) -
-            Number(row.exact || 0) -
-            Number(row.resultOnly || 0),
-        ),
-        seasonTotal: Number(row.total || 0),
+    ? applySharedPredictionRanks(getPlayerSeasonStats(seasonId).filter(row => isStatsPlayerListed(getPlayerById(row.id))).map(row => {
+        const {rows: detailRows, ...summary} = getStatsOutcomeSummary(resolvedMatches, row.id);
+        return {...row, ...summary, seasonTotal: summary.total};
       }))
-    : weekId
-      ? getStatsPlayerRows(weekId)
-      : [];
+    : weekId ? getStatsPlayerRows(weekId) : [];
   const totalPredictions = rows.reduce((sum, row) => sum + row.predictionCount, 0);
   const totalExact = rows.reduce((sum, row) => sum + row.exact, 0);
   const totalCorrect = rows.reduce((sum, row) => sum + row.resultOnly, 0);
@@ -14305,13 +14353,15 @@ function renderWeeklyStatsExperience() {
       return `<button class="weekly-player-card rank-${Math.min(row.rank, 4)}" type="button" onclick="openStatsPlayerDetail(decodeURIComponent('${encodeURIComponent(String(row.id))}'), '${isSeasonMode ? "season" : "week"}')">
         <span class="weekly-player-rank">${medal}</span>
         <span class="weekly-player-main">
-          <span class="weekly-player-name">${escapeHtml(row.name)}</span>
+          <span class="weekly-player-name">${escapeHtml(row.name)}${getPlayerById(row.id)?.aktif === false ? ' <small class="stats-passive-label">Pasif</small>' : ""}</span>
+          <span class="stats-player-login">@${escapeHtml(getPlayerById(row.id)?.username || row.name)}</span>
           <span class="weekly-player-sub"><span>🏆 ${row.weekWins} hafta lideri</span><span>${isSeasonMode ? `${row.predictionCount} tahmin` : `Sezon ${row.seasonTotal} puan`}</span></span>
         </span>
         <span class="weekly-player-metrics">
           <span class="metric-exact"><strong>${row.exact}</strong><small>Tam Skor</small></span>
           <span class="metric-correct"><strong>${row.resultOnly}</strong><small>Doğru</small></span>
           <span class="metric-wrong"><strong>${row.wrong}</strong><small>Yanlış</small></span>
+          <span class="metric-missed"><strong>${row.missed}</strong><small>Girilmedi</small></span>
         </span>
         <span class="weekly-player-score"><strong>${row.total}</strong><small>Puan</small></span>
         <span class="weekly-player-action">Maçlarını Gör <b>›</b></span>
@@ -14368,12 +14418,10 @@ function getStatsDetailMatches(playerId, mode) {
   const seasonId = getActiveSeasonId();
   const detailWeekId = statsDetailSelectedWeekId || getStatsDisplayWeekId();
   const matches = mode === "season"
-    ? getMatchesBySeasonId(seasonId).filter(isMatchResolvedForScoring)
-    : getResolvedWeekMatches(detailWeekId);
-  return [...matches].sort((a, b) => new Date(a.date || 0) - new Date(b.date || 0)).map((match) => ({
-    match,
-    pred: getPrediction(match.id, playerId),
-  }));
+    ? getMatchesBySeasonId(seasonId)
+    : getMatchesByWeekId(detailWeekId);
+  return getStatsOutcomeSummary(matches, playerId).rows.sort((a, b) =>
+    new Date(a.match.date || 0) - new Date(b.match.date || 0));
 }
 
 function renderStatsPlayerDetail() {
@@ -14384,33 +14432,34 @@ function renderStatsPlayerDetail() {
   const player = getPlayerById(statsDetailPlayerId);
   if (!targets.length || !player) return;
   const detailRows = getStatsDetailMatches(player.id, statsDetailMode);
-  const filled = detailRows.filter(({ pred }) => pred && pred.homePred !== "" && pred.awayPred !== "");
-  const points = filled.reduce((sum, { pred }) => sum + Number(pred.points || 0), 0);
-  const exact = filled.filter(({ pred }) => Number(pred.points || 0) === 3).length;
-  const correct = filled.filter(({ pred }) => Number(pred.points || 0) === 1).length;
-  const wrong = filled.filter(({ pred }) => Number(pred.points || 0) === 0).length;
+  const filled = detailRows.filter(row => row.entered);
+  const points = filled.reduce((sum, row) => sum + row.points, 0);
+  const exact = filled.filter(row => row.points === 3).length;
+  const correct = filled.filter(row => row.points === 1).length;
+  const wrong = filled.filter(row => row.points === 0).length;
+  const missed = detailRows.length - filled.length;
   const seasonRow = getPlayerSeasonStats(getActiveSeasonId()).find((row) => String(row.id) === String(player.id));
   const currentWeekId = getStatsDisplayWeekId();
   const selectedDetailWeekId = statsDetailSelectedWeekId || currentWeekId;
   const detailWeekOptions = getWeeksBySeasonId(getActiveSeasonId())
-    .filter((week) => getResolvedWeekMatches(week.id).length > 0)
+    .filter((week) => getStatsCompletedMatches(getMatchesByWeekId(week.id)).length > 0)
     .sort((a, b) => Number(b.number || 0) - Number(a.number || 0))
     .map((week) => {
-      const weekMatches = getResolvedWeekMatches(week.id);
+      const weekMatches = getStatsCompletedMatches(getMatchesByWeekId(week.id));
       const knownCount = weekMatches.filter((match) => {
         const prediction = getPrediction(match.id, player.id);
-        return prediction && [1, 3].includes(Number(prediction.points || 0));
+        return hasStatsPrediction(prediction) && [1, 3].includes(calcPoints(prediction.homePred, prediction.awayPred, match.homeScore, match.awayScore));
       }).length;
       const label = `${week.number}. Hafta · ${weekMatches.length} maçta ${knownCount} bildi`;
       return `<option value="${escapeHtml(String(week.id))}" ${String(week.id) === String(selectedDetailWeekId) ? "selected" : ""}>${escapeHtml(label)}</option>`;
     })
     .join("");
 
-  const matchesHtml = detailRows.map(({ match, pred }) => {
-    const hasPred = pred && pred.homePred !== "" && pred.awayPred !== "";
-    const predPoints = hasPred ? Number(pred.points || 0) : null;
+  const matchesHtml = detailRows.map(({ match, pred, entered, points }) => {
+    const hasPred = entered;
+    const predPoints = points;
     const tone = !hasPred ? "empty" : predPoints === 3 ? "exact" : predPoints === 1 ? "correct" : "wrong";
-    const label = !hasPred ? "TAHMİN YOK" : predPoints === 3 ? "TAM SKOR" : predPoints === 1 ? "DOĞRU SONUÇ" : "YANLIŞ";
+    const label = !hasPred ? "GİRİLMEDİ" : predPoints === 3 ? "TAM SKOR" : predPoints === 1 ? "DOĞRU SONUÇ" : "YANLIŞ";
     return `<article class="stats-match-row">
       <div class="stats-match-teams">
         <span>${teamLogoHtml(match.homeTeam, match.seasonId)}<b>${escapeHtml(match.homeTeam)}</b></span>
@@ -14446,6 +14495,7 @@ function renderStatsPlayerDetail() {
     <div class="stats-detail-totals">
       <span><strong>${points}</strong>Puan</span><span class="metric-exact"><strong>${exact}</strong>Tam Skor</span>
       <span class="metric-correct"><strong>${correct}</strong>Doğru</span><span class="metric-wrong"><strong>${wrong}</strong>Yanlış</span>
+      <span class="metric-missed"><strong>${missed}</strong>Girilmedi</span>
     </div>
     <div class="stats-match-list">${matchesHtml || createEmptyState("Gösterilecek sonuçlanmış maç yok.")}</div>`;
   targets.forEach((target) => {
@@ -14454,6 +14504,7 @@ function renderStatsPlayerDetail() {
 }
 
 window.openStatsPlayerDetail = function (playerId, preferredMode = statsOverviewMode) {
+  if (!isStatsPlayerListed(getPlayerById(playerId))) return;
   statsDetailPlayerId = playerId;
   statsDetailMode = preferredMode === "season" ? "season" : "week";
   statsDetailSelectedWeekId = getStatsDisplayWeekId();
@@ -15844,24 +15895,28 @@ function addPlayer(buttonOrEvent) {
   const supportedTeamInput = document.getElementById("playerSupportedTeam");
   const name = input?.value?.trim() || "";
   const password = passwordInput?.value || "";
+  const usernameInput = document.getElementById("playerUsername");
+  const username = normalizeLoginName(usernameInput?.value?.trim() || name);
   const supportedTeam = supportedTeamInput?.value?.trim() || "";
   if (!name)
     return showAlert("Kişi adı boş olamaz.", {
       title: "Eksik bilgi",
       type: "warning",
     });
-  if (state.players.some((p) => normalizeText(p.name) === normalizeText(name)))
-    return showAlert("Bu kişi zaten var.", {
+  if (state.players.some((p) => normalizeLoginName(p.username || p.name) === username))
+    return showAlert("Bu giriş adı kullanılıyor. Aynı isimli yeni kişi için farklı bir giriş adı yazın.", {
       title: "Tekrarlayan kayıt",
       type: "warning",
     });
 
   const newPlayer = {
-    id: `player-${slugify(name) || "oyuncu"}`,
-    name: name.toUpperCase(),
+    id: `player-${crypto.randomUUID()}`,
+    name: name.toLocaleUpperCase("tr-TR"),
+    username,
+    aktif: true,
     password,
     panelAdmin: false,
-    seasonStates: createDefaultSeasonStateMap(true),
+    seasonStates: {...createDefaultSeasonStateMap(false), ...(getActiveSeasonId() ? {[getActiveSeasonId()]:true} : {})},
     supportedTeam,
     avatar: "",
   };
@@ -15873,6 +15928,7 @@ function addPlayer(buttonOrEvent) {
 
   state.players.push(newPlayer);
   input.value = "";
+  if (usernameInput) usernameInput.value = "";
   passwordInput.value = "";
   if (supportedTeamInput) supportedTeamInput.value = "";
   saveState();
@@ -15887,7 +15943,7 @@ async function addUserOnline(player, actionButton = null) {
   });
   try {
     const result = await addOnlineUser({
-      kullaniciAdi: normalizeLoginName(player.name),
+      kullaniciAdi: player.username || normalizeLoginName(player.name),
       sifre: player.password || "",
       adSoyad: player.name,
       seasonStates: player.seasonStates || createDefaultSeasonStateMap(true),
@@ -15906,6 +15962,7 @@ async function addUserOnline(player, actionButton = null) {
 
     await syncUsersFromSheet();
     document.getElementById("playerName").value = "";
+    if (document.getElementById("playerUsername")) document.getElementById("playerUsername").value = "";
     document.getElementById("playerPassword").value = "";
     const supportedTeamField = document.getElementById("playerSupportedTeam");
     if (supportedTeamField) supportedTeamField.value = "";
@@ -19719,18 +19776,8 @@ function getNotificationUserNameById(userId) {
 
 function getNotificationSelectablePlayers() {
   return (Array.isArray(state?.players) ? state.players : [])
-    .filter(
-      (player) =>
-        String(
-          getPlayerRole?.(player) || player?.role || "user",
-        ).toLowerCase() !== "admin",
-    )
-    .sort((a, b) =>
-      getNotificationPlayerDisplayName(a).localeCompare(
-        getNotificationPlayerDisplayName(b),
-        "tr",
-      ),
-    );
+    .filter(isVisibleActivePlayer)
+    .sort((a,b) => getNotificationPlayerDisplayName(a).localeCompare(getNotificationPlayerDisplayName(b),"tr"));
 }
 
 function getSelectedManualNotificationUserIds() {

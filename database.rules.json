@@ -14,7 +14,7 @@
       ".read": "(auth != null && root.child('authAccess').child(auth.uid).child('active').val() === true && root.child('users').child(root.child('authAccess').child(auth.uid).child('playerId').val()).child('aktif').val() !== false && root.child('users').child(root.child('authAccess').child(auth.uid).child('playerId').val()).child('authUid').val() === auth.uid && (!root.child('authAccess').child(auth.uid).child('revokeTime').exists() || auth.token.auth_time > root.child('authAccess').child(auth.uid).child('revokeTime').val())) && root.child('authAccess').child(auth.uid).child('mustChangePassword').val() !== true",
       ".write": "(auth != null && root.child('authAccess').child(auth.uid).child('active').val() === true && root.child('users').child(root.child('authAccess').child(auth.uid).child('playerId').val()).child('aktif').val() !== false && root.child('users').child(root.child('authAccess').child(auth.uid).child('playerId').val()).child('authUid').val() === auth.uid && (!root.child('authAccess').child(auth.uid).child('revokeTime').exists() || auth.token.auth_time > root.child('authAccess').child(auth.uid).child('revokeTime').val())) && auth.token.admin === true && root.child('authAccess').child(auth.uid).child('role').val() === 'admin'",
       "$id": {
-        ".validate": "!newData.exists() || (newData.child('id').val() === $id && newData.child('authUid').val() === data.child('authUid').val() && newData.child('rol').val() === data.child('rol').val() && newData.child('panelAdmin').val() === data.child('panelAdmin').val())",
+        ".validate": "!newData.exists() || (!root.child('serverPrivate/deletedUsers').child($id).exists() && !root.child('serverPrivate/deletingUsers').child($id).exists() && (!newData.exists() || (newData.child('id').val() === $id && newData.child('authUid').val() === data.child('authUid').val() && newData.child('rol').val() === data.child('rol').val() && newData.child('panelAdmin').val() === data.child('panelAdmin').val())))",
         "sifre": {
           ".validate": false
         },
@@ -47,7 +47,7 @@
       ],
       "$id": {
         ".read": "((auth != null && root.child('authAccess').child(auth.uid).child('active').val() === true && root.child('users').child(root.child('authAccess').child(auth.uid).child('playerId').val()).child('aktif').val() !== false && root.child('users').child(root.child('authAccess').child(auth.uid).child('playerId').val()).child('authUid').val() === auth.uid && (!root.child('authAccess').child(auth.uid).child('revokeTime').exists() || auth.token.auth_time > root.child('authAccess').child(auth.uid).child('revokeTime').val())) && root.child('authAccess').child(auth.uid).child('mustChangePassword').val() !== true) && data.child('playerId').val() === root.child('authAccess').child(auth.uid).child('playerId').val()",
-        ".validate": "!newData.exists() || newData.hasChildren(['id','matchId','playerId'])"
+        ".validate": "!newData.exists() || (!root.child('serverPrivate/deletedUsers').child(newData.child('playerId').val()).exists() && !root.child('serverPrivate/deletingUsers').child(newData.child('playerId').val()).exists() && (!newData.exists() || newData.hasChildren(['id','matchId','playerId'])))"
       }
     },
     "predictionLogs": {
@@ -99,6 +99,9 @@
         ".indexOn": [
           "createdAt"
         ]
+      },
+      "resultsLastAutoSyncAt": {
+        ".read": "(auth != null && root.child('authAccess').child(auth.uid).child('active').val() === true && root.child('users').child(root.child('authAccess').child(auth.uid).child('playerId').val()).child('aktif').val() !== false && root.child('users').child(root.child('authAccess').child(auth.uid).child('playerId').val()).child('authUid').val() === auth.uid && (!root.child('authAccess').child(auth.uid).child('revokeTime').exists() || auth.token.auth_time > root.child('authAccess').child(auth.uid).child('revokeTime').val())) && root.child('authAccess').child(auth.uid).child('mustChangePassword').val() !== true"
       }
     },
     "presence": {

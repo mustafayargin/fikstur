@@ -24317,3 +24317,40 @@ body:has(#tab-dashboard.active) .desktop-topbar__spacer::after { display: none !
  }
  #tab-predictions .admin-match-expanded .admin-prediction-card-view .desktop-icon-actions .prediction-delete-btn::before { width: 12px !important; height: 14px !important; }
 }
+
+/* Statistics: missing predictions are independent of incorrect predictions. */
+#tab-stats .weekly-player-metrics { grid-template-columns: repeat(4,minmax(0,1fr)); }
+.metric-missed, .metric-missed strong { color: #a9bdd2; }
+.stats-detail-totals { grid-template-columns: repeat(5,minmax(0,1fr)); }
+@media (min-width: 1001px) {
+  #tab-stats .stats-desktop-workspace .weekly-player-card {
+    grid-template-columns: 42px minmax(120px,1fr) minmax(260px,1.25fr) 56px 38px;
+  }
+}
+@media (max-width: 760px) {
+  .stats-detail-totals { gap: 5px; }
+  .stats-detail-totals span { font-size: 9px; padding: 8px 3px; min-width: 0; }
+}
+#tab-stats .stats-detail-totals,
+#statsDetailModal .stats-detail-totals { grid-template-columns: repeat(5,minmax(0,1fr)); }
+
+/* Independent display/login names and explicit passive-user scope. */
+#tab-players .player-form-grid-enhanced { grid-template-columns: repeat(4,minmax(0,1fr)) auto; }
+#tab-players .player-form-grid-enhanced .field { min-width: 0; }
+#tab-players .player-form-grid-enhanced .field small { color: #91a8c1; font-size: 10px; line-height: 1.4; }
+.stats-player-login { font-size: 10px; color: #91a8c1; margin-top: 3px; }
+.stats-passive-label { color: #b2bfd0; font-size: 10px; font-weight: 500; }
+.player-deletion-note { color: #ffc278; font-size: 11px; align-self: center; }
+@media (max-width: 1000px) {
+ #tab-players .player-form-grid-enhanced { grid-template-columns: repeat(2,minmax(0,1fr)); }
+ #tab-players .player-form-grid-enhanced .button-field { grid-column: 1 / -1; }
+}
+@media (max-width: 600px) {
+ #tab-players .player-form-grid-enhanced { grid-template-columns: minmax(0,1fr); }
+ #tab-stats .stats-filter-actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; width: 100%; }
+ #tab-stats .stats-filter-actions select { min-width: 0; width: 100%; }
+ #tab-stats #statsPlayerScopeSelect { grid-column: 1 / -1; }
+}
+
+#tab-players #playerStatusFilter { width: auto; max-width: 180px; min-height: 36px; font-size: 12px; border-radius: 9px; }
+#tab-players #playerStatusFilter[hidden] { display: none !important; }

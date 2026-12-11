@@ -91,7 +91,7 @@ async function execute({auth,db},actor,action,payload={}) {
     for(const [duplicate] of linked) if(duplicate!==id) updates[`predictions/${duplicate}`]=null;
     const logId=db.ref('predictionLogs').push().key;
     updates[`predictionLogs/${logId}`]={id:logId,type:'prediction',actionType:action==='deletePrediction'?'delete':linked.length?'update':'create',predictionId:id,playerId,matchId:record?.matchId||linked[0]?.[1]?.matchId||remoteId,sheetMatchId:remoteId,seasonId:match.seasonId||'',weekId:match.weekId||'',actorId:actor.playerId,actorName:actor.profile.adSoyad||'',actorRole:actor.admin?'admin':'user',oldRecord:linked[0]?.[1]||null,newRecord:record,createdAt:now};
-    await db.ref().update(updates);
+    await require('./user-lifecycle.cjs').commitPrediction(db,playerId,updates);
     return {success:true,id,predictionId:id,sheetMatchId:remoteId};
   }
   if (!actor.admin && action === 'updateUser' && String(payload.id) === actor.playerId && Object.keys(payload).every(k => ['id','supportedTeam'].includes(k))) {
@@ -100,6 +100,8 @@ async function execute({auth,db},actor,action,payload={}) {
     return {success:true,id:actor.playerId};
   }
   if (!actor.admin) throw new p.Fault(403,'Bu işlem için admin yetkisi gerekiyor.');
+  if (action === 'getUserDeletionSummary') return require('./user-lifecycle.cjs').deletionSummary(db,actor,payload);
+  if (action === 'permanentDeleteUser') return require('./user-lifecycle.cjs').permanentDelete({auth,db},actor,payload);
   if (action === 'forceLogout') {
     const id=p.key(payload.id),profile=await read(db,`users/${id}`);
     if(!profile?.authUid) throw new p.Fault(404,'Kullanıcı bulunamadı.');
@@ -115,7 +117,7 @@ async function execute({auth,db},actor,action,payload={}) {
     if(!name || name.length>80 || username.length<2 || username.length>60) throw new p.Fault(400,'Kullanıcı adı 2–60 karakter olmalı.');
     const users=await read(db,'users') || {};
     if(Object.values(users).some(u=>p.normalizeName(u.kullaniciAdi)===username)) throw new p.Fault(409,'Kullanıcı adı zaten var.');
-    const id=p.key(payload.id || `player-${p.accountUid(username).slice(6,30)}`);
+    const id=require('./user-lifecycle.cjs').newPlayerId();
     if(users[id]) throw new p.Fault(409,'Kullanıcı kimliği zaten var.');
     const temp=payload.sifre?p.password(payload.sifre):p.temporaryPassword();
     const uid=p.accountUid(id);
@@ -130,6 +132,7 @@ async function execute({auth,db},actor,action,payload={}) {
     const id=p.key(payload.id),current=await read(db,`users/${id}`);
     if(!current || !current.authUid) throw new p.Fault(409,'Kullanıcı Authentication ile eşleştirilmemiş.');
     const target=await read(db,`authAccess/${current.authUid}`);
+    if(current.deletionPending)throw new p.Fault(409,'Silme işlemi sürüyor; yalnızca kalıcı silmeyi yeniden deneyebilirsiniz.');
     if(target?.role==='admin') throw new p.Fault(403,'Admin hesabı bu ekrandan değiştirilemez.');
     if(payload.panelAdmin===true || payload.rol==='admin') throw new p.Fault(403,'Admin yetkisi bu panelden verilemez.');
     if(payload.kullaniciAdi && p.normalizeName(payload.kullaniciAdi)!==p.normalizeName(current.kullaniciAdi)) throw new p.Fault(400,'Giriş adını değiştirmek bu sürümde desteklenmiyor.');
@@ -150,7 +153,7 @@ async function execute({auth,db},actor,action,payload={}) {
     }
     for(const field of ['adSoyad','supportedTeam','seasonStates','seasonMemberships','activeSeasons']) if(Object.hasOwn(payload,field)) next[field]=payload[field];
     next.updatedAt=new Date().toISOString(); updates[`users/${id}`]=next;
-    await db.ref().update(updates);
+    await require('./user-lifecycle.cjs').commitUser(db,id,current.authUid,updates);
     return {success:true,id,user:next,...(temp?{temporaryPassword:temp}:{})};
   }
   throw new p.Fault(400,'Bilinmeyen işlem.');
